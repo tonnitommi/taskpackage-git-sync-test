@@ -1,10 +1,11 @@
-# Publishes robot folders to Sema4.ai v3 task packages through DEV and PROD:
-#   Pull request to main -> check: lists what the merge will publish to DEV.
-#   Push to main         -> DEV packages, for each mapped folder that changed.
-#   Tag <release>/v1.2.0 -> that robot's PROD package, after approval in the v3-prod environment.
-#   Tag v1.2.0           -> every robot's PROD package, after approval.
-# Copy to .github/workflows/ and see publish-from-git/dev-prod.md in
-# https://github.com/sema4ai-external/robocorp-to-v3.
+# Publishes robots/list-vault-secrets to Sema4.ai v3 with `rcc cloud push`.
+#   Pull request to main           -> plan: checks that rcc can package the robot.
+#   Push to main                   -> DEV package.
+#   Tag list-vault-secrets/v1.2.0  -> PROD package, after approval in the v3-prod environment.
+#   Run workflow, from a branch    -> DEV package, from that branch.
+#
+# Secret V3_WORKSPACE_API_KEY, in each environment: a workspace API key (bpwk_...) of that
+# environment's workspace. One file like this per robot.
 name: Publish to v3
 
 on:
@@ -12,14 +13,18 @@ on:
     branches: [main]
   push:
     branches: [main]
-    tags: ["*/v*", "v*"]                # path filters don't apply to tags
+    tags: ["list-vault-secrets/v*"]     # path filters don't apply to tags
     paths:
-      - "robots/**"                     # your robot folders
-      - "v3-publish/v3-packages.yaml"
-  workflow_dispatch:                    # from a branch: every DEV folder; from a tag: that release to PROD
+      - "robots/list-vault-secrets/**"
+      - ".github/workflows/publish-to-v3.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+env:
+  ROBOT_DIR: robots/list-vault-secrets
+  RCC_URL: https://cdn.sema4.ai/rcc/releases/v21.6.0/linux64/rcc   # v21.6.0 is the first with workspace API keys
 
 jobs:
   plan:
@@ -27,40 +32,53 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-      - name: What this merge publishes to DEV
-        run: v3-publish/taskpackage_sync.py --environment dev --base "${{ github.event.pull_request.base.sha }}" --dry-run
+      - name: Install rcc
+        run: curl -fsSL -o "$RUNNER_TEMP/rcc" "$RCC_URL" && chmod +x "$RUNNER_TEMP/rcc"
+      - name: Package the robot, without publishing
+        run: |
+          "$RUNNER_TEMP/rcc" robot wrap --directory "$ROBOT_DIR" --zipfile "$RUNNER_TEMP/robot.zip"
+          unzip -l "$RUNNER_TEMP/robot.zip"
 
   dev:
     if: github.ref_type == 'branch' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     environment: v3-dev
     concurrency: v3-dev                 # one publish at a time, so versions land in order
+    env:
+      V3_URL: https://ci.sema4.dev
+      WORKSPACE_ID: 68c25a38-1987-47e3-ad2d-36f07dd6e12f
+      PACKAGE_ID: 88222a4d-b9aa-44ca-a965-2397600f61a4   # rcc-wskey-test-20261228-114617
     steps:
       - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0                # the script compares with the previous push
+      - name: Install rcc
+        run: curl -fsSL -o "$RUNNER_TEMP/rcc" "$RCC_URL" && chmod +x "$RUNNER_TEMP/rcc"
       - name: Publish to DEV
         env:
-          V3_URL: ${{ vars.V3_URL }}
-          V3_RCC_CREDENTIALS: ${{ secrets.V3_RCC_CREDENTIALS }}
+          RCC_CREDENTIALS_ID: ${{ secrets.V3_WORKSPACE_API_KEY }}:${{ env.V3_URL }}/api/v1/rc/rcc/
         run: |
-          if [ "${{ github.event_name }}" = "push" ]; then
-            v3-publish/taskpackage_sync.py --environment dev --base "${{ github.event.before }}"
-          else
-            v3-publish/taskpackage_sync.py --environment dev --all
-          fi
+          "$RUNNER_TEMP/rcc" cloud push \
+            --workspace "$WORKSPACE_ID" --robot "$PACKAGE_ID" --directory "$ROBOT_DIR" \
+            --source-commit="$GITHUB_SHA" --source-branch="$GITHUB_REF_NAME" \
+            --source-folder="$ROBOT_DIR" --source-message="$(git log -1 --format=%s)"
 
   prod:
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     environment: v3-prod                # waits for a required reviewer before it starts
     concurrency: v3-prod
+    env:
+      V3_URL: https://us3.sema4.ai
+      WORKSPACE_ID: be07a361-14a2-4f62-b8bc-3d2920d7f888
+      PACKAGE_ID: cab2565f-b716-4197-91cd-09ef329f1f3a   # relink-tests
     steps:
       - uses: actions/checkout@v5
+      - name: Install rcc
+        run: curl -fsSL -o "$RUNNER_TEMP/rcc" "$RCC_URL" && chmod +x "$RUNNER_TEMP/rcc"
       - name: Publish to PROD
         env:
-          V3_URL: ${{ vars.V3_URL }}
-          V3_RCC_CREDENTIALS: ${{ secrets.V3_RCC_CREDENTIALS }}
-        run: v3-publish/taskpackage_sync.py --environment prod --tag "${{ github.ref_name }}"
+          RCC_CREDENTIALS_ID: ${{ secrets.V3_WORKSPACE_API_KEY }}:${{ env.V3_URL }}/api/v1/rc/rcc/
+        run: |
+          "$RUNNER_TEMP/rcc" cloud push \
+            --workspace "$WORKSPACE_ID" --robot "$PACKAGE_ID" --directory "$ROBOT_DIR" \
+            --source-commit="$GITHUB_SHA" --source-branch="$GITHUB_REF_NAME" \
+            --source-folder="$ROBOT_DIR" --source-message="$(git log -1 --format=%s)"
