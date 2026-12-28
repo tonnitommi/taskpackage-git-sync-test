@@ -6,5 +6,4 @@ The DEV and PROD setup from [Publish robots from Git to v3](https://github.com/s
 | Path | What |
 | --- | --- |
 | `robots/list-vault-secrets` | Demo robot (Vault, Asset Storage and run-context tests) |
-| `v3-publish/` | The sync script and the folder-to-package mapping |
-| `.github/workflows/publish-to-v3.yml` | The workflow |
+| `.github/workflows/publish-to-v3.yml` | Calls `rcc cloud push` directly, with a workspace API key |
